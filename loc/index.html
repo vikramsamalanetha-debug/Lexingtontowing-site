@@ -77,11 +77,9 @@
 
 <script>
 (function(){
-  var NTFY_TOPIC = 'lexingtontowing-dispatch-7k2m9x';
   var PHONE_E164 = '+19012370047';
   var PHONE_TXT  = '(901) 237-0047';
   var PHONE_HTML = "<a href='tel:" + PHONE_E164 + "'>" + PHONE_TXT + "</a>";
-  var TAGS = 'round_pushpin,rotating_light';
   var btn = document.getElementById('shareBtn');
   var statusBox = document.getElementById('status');
   var smsBtn = document.getElementById('smsBtn');
@@ -107,22 +105,21 @@
     navigator.geolocation.getCurrentPosition(onFound, onError, { enableHighAccuracy:true, timeout:15000, maximumAge:0 });
   }
 
-  // One POST to ntfy. mode 'headers' = normal; mode 'query' = details in the URL, no custom headers
-  // (a "simple" request the browser sends without an extra permission check).
-  function postNtfy(mode, title, body, click){
-    var url = 'https://ntfy.sh/' + NTFY_TOPIC;
-    var opts = { method:'POST', body:body };
-    if(mode === 'headers'){
-      opts.headers = { 'Title':title, 'Tags':TAGS, 'Priority':'high', 'Click':click };
-    } else {
-      url += '?title=' + encodeURIComponent(title) + '&tags=' + TAGS + '&priority=high&click=' + encodeURIComponent(click);
-    }
-    return fetch(url, opts).then(function(res){
-      if(res.ok) return res;
-      return res.text().catch(function(){ return ''; }).then(function(t){
-        var e = new Error('HTTP ' + res.status);
-        e.status = res.status; e.detail = (t || '').slice(0, 200);
-        e.retryAfter = parseInt(res.headers.get('Retry-After'), 10);
+  // Alerts go through our relay (ntfy.sh no longer accepts posts straight from web pages).
+  var RELAY = 'https://lit-tow-alert-relay.netlify.app/alert';
+  var SITE_KEY = 'lex';
+
+  function postRelay(title, body, click){
+    // text/plain = "simple" request: no extra browser permission check.
+    return fetch(RELAY, {
+      method:'POST',
+      headers:{ 'Content-Type':'text/plain' },
+      body: JSON.stringify({ site:SITE_KEY, title:title, body:body, click:click })
+    }).then(function(res){
+      return res.json().catch(function(){ return {}; }).then(function(j){
+        if(res.ok && j.ok) return j;
+        var e = new Error('HTTP ' + res.status); e.status = res.status;
+        e.detail = (j.error || '') + (j.detail ? ' ' + j.detail : '');
         throw e;
       });
     });
@@ -130,22 +127,16 @@
 
   function describe(e){
     if(!e) return 'unknown';
-    if(e.status) return 'HTTP ' + e.status + (e.detail ? ' — ' + e.detail : '');
-    return 'network/blocked — ' + (e.message || e);
+    if(e.status) return 'HTTP ' + e.status + (e.detail ? ' - ' + e.detail : '');
+    return 'network/blocked - ' + (e.message || e);
   }
 
   function sendAlert(title, body, click){
     var errs = [];
-    return postNtfy('headers', title, body, click).catch(function(e1){
+    return postRelay(title, body, click).catch(function(e1){
       errs.push('1: ' + describe(e1));
-      // Rate limited: wait (max 10s) and try again.
-      if(e1.status === 429){
-        var s = (e1.retryAfter > 0 && e1.retryAfter <= 10) ? e1.retryAfter : 3;
-        setStatus('wait', 'Sending your location… (retrying)');
-        return wait(s * 1000).then(function(){ return postNtfy('query', title, body, click); });
-      }
-      // Anything else: retry as a simple request with no custom headers.
-      return postNtfy('query', title, body, click);
+      setStatus('wait', 'Sending your location… (retrying)');
+      return wait(2500).then(function(){ return postRelay(title, body, click); });
     }).catch(function(e2){
       errs.push('2: ' + describe(e2));
       var e = new Error('send failed'); e.log = errs; throw e;
